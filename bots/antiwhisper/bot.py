@@ -1,5 +1,6 @@
 import os
 import json
+import logging
 import uuid
 from typing import Dict
 
@@ -149,6 +150,14 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
 
 
 def main():
+    logging.basicConfig(
+        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+        level=logging.INFO,
+    )
+    # httpx logs every request URL at INFO, which includes the bot token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logger = logging.getLogger(__name__)
+
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN environment variable not set.")
@@ -167,7 +176,23 @@ def main():
         or os.environ.get("http_proxy")
     )
     if proxy:
+        logger.info("Using proxy for Telegram API")
         builder = builder.proxy_url(proxy).get_updates_proxy_url(proxy)
+
+    # Explicit timeouts so a stalled connection (common through a proxy) is
+    # recycled instead of wedging the polling loop forever. The getUpdates
+    # long-poll runs for POLL_TIMEOUT seconds, so its read timeout must exceed
+    # that, otherwise every poll would time out.
+    POLL_TIMEOUT = 10
+    builder = (
+        builder.connect_timeout(15)
+        .read_timeout(15)
+        .write_timeout(15)
+        .pool_timeout(5)
+        .get_updates_connect_timeout(15)
+        .get_updates_read_timeout(POLL_TIMEOUT + 15)
+        .get_updates_pool_timeout(5)
+    )
 
     application = builder.build()
 
@@ -175,7 +200,12 @@ def main():
     application.add_handler(InlineQueryHandler(inline_query_handler))
     application.add_handler(CallbackQueryHandler(callback_query_handler))
 
-    application.run_polling()
+    logger.info("Starting polling")
+    application.run_polling(
+        timeout=POLL_TIMEOUT,
+        drop_pending_updates=True,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":
